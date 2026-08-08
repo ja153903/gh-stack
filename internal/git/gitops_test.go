@@ -1,6 +1,7 @@
 package git
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -359,6 +360,80 @@ func TestIntegration_Push_MixedStack(t *testing.T) {
 	// Verify both were updated on remote.
 	assert.Equal(t, localB1, remoteBranchSHA(t, bareDir, "b1"))
 	assert.Equal(t, localB2, remoteBranchSHA(t, bareDir, "b2"))
+}
+
+// writeHook installs an executable hook script in the clone's .git/hooks.
+func writeHook(t *testing.T, cloneDir, name, script string) {
+	t.Helper()
+	path := filepath.Join(cloneDir, ".git", "hooks", name)
+	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
+}
+
+// capturedStdio swaps os.Stdout/os.Stderr for pipes and returns a function
+// that restores them and returns everything written to both.
+func capturedStdio(t *testing.T) func() string {
+	t.Helper()
+	oldOut, oldErr := os.Stdout, os.Stderr
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	os.Stdout, os.Stderr = w, w
+
+	return func() string {
+		os.Stdout, os.Stderr = oldOut, oldErr
+		require.NoError(t, w.Close())
+		out, err := io.ReadAll(r)
+		require.NoError(t, err)
+		require.NoError(t, r.Close())
+		return string(out)
+	}
+}
+
+// A pre-push hook that prints to stdout or stderr must have that output reach
+// the user's terminal. Otherwise an interactive hook prompts invisibly and the
+// push looks like it has hung.
+func TestIntegration_Push_HookOutputReachesTerminal(t *testing.T) {
+	_, cloneDir := setupBareAndClone(t)
+	restore := withGitDir(t, cloneDir)
+	defer restore()
+
+	writeHook(t, cloneDir, "pre-push", "#!/bin/sh\necho 'hook-says-stdout'\necho 'hook-says-stderr' >&2\nexit 0\n")
+
+	gitExec(t, cloneDir, "checkout", "-b", "b1")
+	writeFile(t, cloneDir, "b1.txt", "v1")
+	gitExec(t, cloneDir, "add", ".")
+	gitExec(t, cloneDir, "commit", "-m", "b1 initial")
+
+	d := &defaultOps{}
+	readStdio := capturedStdio(t)
+	err := d.Push("origin", []string{"b1"}, false, false)
+	output := readStdio()
+
+	require.NoError(t, err)
+	assert.Contains(t, output, "hook-says-stdout")
+	assert.Contains(t, output, "hook-says-stderr")
+}
+
+// When a pre-push hook rejects the push, its stderr must still reach the
+// terminal and the returned error must report the failure.
+func TestIntegration_Push_HookRejection(t *testing.T) {
+	_, cloneDir := setupBareAndClone(t)
+	restore := withGitDir(t, cloneDir)
+	defer restore()
+
+	writeHook(t, cloneDir, "pre-push", "#!/bin/sh\necho 'hook-refused' >&2\nexit 1\n")
+
+	gitExec(t, cloneDir, "checkout", "-b", "b1")
+	writeFile(t, cloneDir, "b1.txt", "v1")
+	gitExec(t, cloneDir, "add", ".")
+	gitExec(t, cloneDir, "commit", "-m", "b1 initial")
+
+	d := &defaultOps{}
+	readStdio := capturedStdio(t)
+	err := d.Push("origin", []string{"b1"}, false, false)
+	output := readStdio()
+
+	require.Error(t, err)
+	assert.Contains(t, output, "hook-refused")
 }
 
 // A stack branch whose name begins with "+" must push its own ref, not a

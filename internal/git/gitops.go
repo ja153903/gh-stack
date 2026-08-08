@@ -228,7 +228,15 @@ func (d *defaultOps) Push(remote string, branches []string, force, atomic bool) 
 	for _, b := range branches {
 		args = append(args, fmt.Sprintf("refs/heads/%s:refs/heads/%s", b, b))
 	}
-	return runSilent(args...)
+	// Run with the terminal attached: pre-push hooks are user code that may
+	// print progress or prompt for input, and git's own progress goes to
+	// stderr. Discarding those streams makes a prompting hook indistinguishable
+	// from a hung push. git has already reported the failure on stderr by the
+	// time Run returns, so the error carries only the exit status.
+	if err := runInteractive(args...); err != nil {
+		return fmt.Errorf("git push failed: %w", err)
+	}
+	return nil
 }
 
 // ResolveRemote determines the remote for pushing a branch. It checks git

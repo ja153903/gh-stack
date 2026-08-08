@@ -56,7 +56,10 @@ func runSilent(args ...string) error {
 }
 
 // runInteractive runs a git command with stdin/stdout/stderr connected to
-// the terminal, allowing interactive programs like editors to work.
+// the terminal, allowing interactive programs like editors and hooks to work.
+// Unlike runSilent, which discards stdout and buffers stderr, output appears as
+// the command produces it — a hook that prints progress or prompts for input is
+// visible instead of looking like a hang.
 func runInteractive(args ...string) error {
 	cmd := exec.Command("git", args...)
 	cmd.Stdin = os.Stdin
